@@ -5,7 +5,7 @@ const REQUEST_MS = 10_000;
 const NORMAL_MS = 30_000;
 // Only reached when the server asks us to wait (Retry-After).
 const CEILING_MS = 90_000;
-// A wait the server asks for must leave at least this long for the attempt after it.
+// Any wait must leave at least this long for the attempt after it.
 const MIN_ATTEMPT_MS = 5_000;
 const MAX_BACKOFF_MS = 8_000;
 
@@ -64,23 +64,21 @@ export async function send({ url, token, body, key, fetch, sleep, now, date }) {
     unsure ||= outcome.unconfirmed;
 
     const elapsed = now() - started;
-    const wait = Math.max(asked ?? 0, backoff);
+    // Asking for no more than our own backoff is a plain backoff.
+    const longer = asked !== null && asked > backoff;
+    const wait = longer ? asked : backoff;
     const end = elapsed + wait;
-    if (asked === null) {
-      if (end >= limit) return result;
-    } else {
-      // Make room for one more attempt (GitHub's token, then us), but only once.
-      const needed = end + 2 * REQUEST_MS;
-      if (needed > limit && !extended) {
-        limit = Math.max(limit, Math.min(CEILING_MS, needed));
-        extended = true;
-      }
-      if (end > limit - MIN_ATTEMPT_MS) {
-        const tooLong = asked > backoff && elapsed + asked > CEILING_MS - MIN_ATTEMPT_MS;
-        if (!tooLong) return result;
-        const message = `${result.message} It asked us to wait ${duration(asked)}, which is too long to hold up this job.`;
-        return { ...result, message };
-      }
+    // Make room for one more attempt (GitHub's token, then us), but only once.
+    const needed = end + 2 * REQUEST_MS;
+    if (longer && !extended && needed > limit) {
+      limit = Math.min(CEILING_MS, needed);
+      extended = true;
+    }
+    if (end > limit - MIN_ATTEMPT_MS) {
+      const tooLong = longer && end > CEILING_MS - MIN_ATTEMPT_MS;
+      if (!tooLong) return result;
+      const message = `${result.message} It asked us to wait ${duration(asked)}, which is too long to hold up this job.`;
+      return { ...result, message };
     }
     await sleep(wait);
     backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
@@ -94,7 +92,8 @@ async function attempt({ url, token, body, key, fetch, date, timeLeft, unsure })
     bearer = typeof token === 'function' ? await token(timeLeft()) : token;
   } catch (error) {
     if (!(error instanceof RequestFailure)) throw error;
-    return { retry: error.retry, asked: null, result: failure(error.status, error.message) };
+    const message = unsure ? `${unconfirmed()} ${error.message}` : error.message;
+    return { retry: error.retry, asked: null, result: failure(error.status, message) };
   }
 
   const init = {
@@ -134,7 +133,7 @@ async function attempt({ url, token, body, key, fetch, date, timeLeft, unsure })
 
 const failure = (status, message) => ({ ok: false, status, id: '', unknownSites: [], message });
 
-const unconfirmed = (reason) => `We couldn't confirm that DomainDash logged the change (${reason}).`;
+const unconfirmed = (reason) => `We couldn't confirm that DomainDash logged the change${reason ? ` (${reason})` : ''}.`;
 
 // `unsure` means an earlier attempt may have logged it, so don't say it wasn't.
 function refusal(status, json, unsure) {

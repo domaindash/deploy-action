@@ -279,3 +279,57 @@ test('a failed GitHub token request is retried only when it might work later', a
   assert.equal(result.message, 'GitHub refused (403).');
   assert.equal(fetch.calls.length, 0);
 });
+
+test('a Retry-After no longer than the backoff does not use up the one extension', async () => {
+  for (const short of ['1', '2']) {
+    const time = clock();
+    const fetch = fakeFetch(limited(short), limited('1'), limited('1'), limited('1'), limited('60', 503), created());
+    const result = await deliver(fetch, { time });
+    assert.equal(result.ok, true, `Retry-After: ${short}`);
+    assert.equal(time.sleeps.at(-1), 60_000);
+  }
+});
+
+test('a Retry-After equal to the backoff is a plain backoff, held to 30 seconds', async () => {
+  const time = clock();
+  const fetch = fakeFetch(() => {
+    time.advance(9500);
+    return limited(String(2 ** (fetch.calls.length - 1)));
+  });
+  const result = await deliver(fetch, { time });
+  assert.equal(result.ok, false);
+  assert.deepEqual(time.sleeps, [1000, 2000]);
+});
+
+test('a plain backoff retry needs 5 seconds left', async () => {
+  // The first answer comes at `ms`, then a 1 second backoff.
+  for (const [ms, attempts] of [[24_000, 2], [24_001, 1], [28_999, 1]]) {
+    const time = clock();
+    const fetch = fakeFetch(() => {
+      time.advance(ms);
+      return response(500);
+    }, created());
+    const result = await deliver(fetch, { time });
+    assert.equal(fetch.calls.length, attempts, String(ms));
+    assert.equal(result.ok, attempts === 2);
+  }
+});
+
+for (const retry of [true, false]) {
+  test(`a GitHub token failure after an unconfirmed attempt says so (${retry ? 'retried' : 'not retried'})`, async () => {
+    let asked = 0;
+    const token = async () => {
+      if (++asked === 1) return 'tok';
+      throw new RequestFailure("Couldn't get a token from GitHub (503).", { retry, status: 503 });
+    };
+    for (const first of [networkError(), response(502)]) {
+      asked = 0;
+      const { message } = await deliver(fakeFetch(first), { token });
+      assert.match(message, /couldn't confirm that DomainDash logged the change/);
+      assert.match(message, /Couldn't get a token from GitHub \(503\)\./);
+    }
+    asked = 0;
+    const { message } = await deliver(fakeFetch(limited()), { token });
+    assert.equal(message, "Couldn't get a token from GitHub (503).");
+  });
+}
