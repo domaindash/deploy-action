@@ -1,0 +1,82 @@
+name: Release
+
+# Keeps a release PR open against main with the next version (package.json)
+# and the CHANGELOG.md entry, built from the conventional commits since the
+# last tag. Merging that PR tags the commit and publishes the GitHub release.
+# Callers pin the major tag, so the second job moves it to each new release.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      major: ${{ steps.release.outputs.major }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      # The release app's token, unlike GITHUB_TOKEN, starts CI on the release
+      # PR.
+      - name: Create release token
+        id: release-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Release Please
+        id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          token: ${{ steps.release-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # Points v<major> at the commit release-please tagged (its sha output, not
+  # this run's commit). A new major creates its tag; the old one stays put.
+  # Pre-releases never move it.
+  move-major-tag:
+    name: Move the major version tag
+    needs: release-please
+    if: >-
+      needs.release-please.outputs.release_created == 'true'
+      && !contains(needs.release-please.outputs.tag_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      # Not narrowed to contents: GitHub refuses an App's ref update that brings
+      # in workflow file changes unless the token also has the workflows
+      # permission, and moving v1 often does.
+      - name: Create release token
+        id: release-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Move the tag
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+          MAJOR_TAG: v${{ needs.release-please.outputs.major }}
+          SHA: ${{ needs.release-please.outputs.sha }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${MAJOR_TAG}" --silent 2>/dev/null; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${MAJOR_TAG}" \
+              -f sha="$SHA" -F force=true --silent
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${MAJOR_TAG}" -f sha="$SHA" --silent
+          fi
+          echo "Released **${TAG_NAME}**, moved **${MAJOR_TAG}** to \`${SHA}\`" >> "$GITHUB_STEP_SUMMARY"

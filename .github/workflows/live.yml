@@ -1,0 +1,145 @@
+name: Live test
+
+# Logs six real changes with DomainDash: a deployment, a release and an `other`
+# change, first with GitHub's own token and then with a deploy token. It runs on
+# each release, and by hand.
+#
+# Needs the repository variables DOMAINDASH_TEAM (a team id) and DOMAINDASH_SITE
+# (one of that team's sites), the secret DOMAINDASH_DEPLOY_TOKEN, and this repo
+# approved in that team's settings with no branch limit, because a release runs
+# on a tag.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  github-token:
+    name: GitHub's own token
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Log a deployment
+        id: deployment
+        uses: ./
+        with:
+          team: ${{ vars.DOMAINDASH_TEAM }}
+          sites: ${{ vars.DOMAINDASH_SITE }}
+          type: deployment
+          status: success
+          version: live-test-${{ github.run_number }}
+          title: Live test of deploy-action, sent with GitHub's token
+          label: Action live test
+          environment: live-test
+          fail-on-error: true
+
+      - name: Log a release
+        id: release
+        uses: ./
+        with:
+          team: ${{ vars.DOMAINDASH_TEAM }}
+          sites: ${{ vars.DOMAINDASH_SITE }}
+          type: release
+          version: live-test-${{ github.run_number }}
+          title: Live test of deploy-action, sent with GitHub's token
+          label: Action live test
+          environment: live-test
+          fail-on-error: true
+
+      - name: Log another change
+        id: other
+        uses: ./
+        with:
+          team: ${{ vars.DOMAINDASH_TEAM }}
+          sites: ${{ vars.DOMAINDASH_SITE }}
+          type: other
+          title: Live test of deploy-action, sent with GitHub's token
+          label: Action live test
+          environment: live-test
+          fail-on-error: true
+
+      - name: Check each change has an id
+        env:
+          DEPLOYMENT: ${{ steps.deployment.outputs.event-id }}
+          RELEASE: ${{ steps.release.outputs.event-id }}
+          OTHER: ${{ steps.other.outputs.event-id }}
+        run: |
+          : "${DEPLOYMENT:?The deployment has no event-id}"
+          : "${RELEASE:?The release has no event-id}"
+          : "${OTHER:?The other change has no event-id}"
+          echo "Logged $DEPLOYMENT, $RELEASE and $OTHER"
+
+  # No id-token permission here, so a missing secret fails the job. With it, the
+  # action would use GitHub's token and the deploy token would go untested.
+  deploy-token:
+    name: Deploy token
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Log a deployment
+        id: deployment
+        uses: ./
+        with:
+          token: ${{ secrets.DOMAINDASH_DEPLOY_TOKEN }}
+          sites: ${{ vars.DOMAINDASH_SITE }}
+          type: deployment
+          status: success
+          version: live-test-${{ github.run_number }}
+          title: Live test of deploy-action, sent with a deploy token
+          label: Action live test
+          environment: live-test
+          fail-on-error: true
+
+      - name: Log a release
+        id: release
+        uses: ./
+        with:
+          token: ${{ secrets.DOMAINDASH_DEPLOY_TOKEN }}
+          sites: ${{ vars.DOMAINDASH_SITE }}
+          type: release
+          version: live-test-${{ github.run_number }}
+          title: Live test of deploy-action, sent with a deploy token
+          label: Action live test
+          environment: live-test
+          fail-on-error: true
+
+      - name: Log another change
+        id: other
+        uses: ./
+        with:
+          token: ${{ secrets.DOMAINDASH_DEPLOY_TOKEN }}
+          sites: ${{ vars.DOMAINDASH_SITE }}
+          type: other
+          title: Live test of deploy-action, sent with a deploy token
+          label: Action live test
+          environment: live-test
+          fail-on-error: true
+
+      - name: Check each change has an id
+        env:
+          DEPLOYMENT: ${{ steps.deployment.outputs.event-id }}
+          RELEASE: ${{ steps.release.outputs.event-id }}
+          OTHER: ${{ steps.other.outputs.event-id }}
+        run: |
+          : "${DEPLOYMENT:?The deployment has no event-id}"
+          : "${RELEASE:?The release has no event-id}"
+          : "${OTHER:?The other change has no event-id}"
+          echo "Logged $DEPLOYMENT, $RELEASE and $OTHER"
