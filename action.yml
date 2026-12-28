@@ -15,7 +15,8 @@ inputs:
     description: "What happened: deployment, release or other."
     default: deployment
   status:
-    description: How a deployment ended. Pass a step outcome. Skipped and cancelled send nothing.
+    description: How a deployment ended, such as a step outcome. Defaults to the job's status. Skipped and cancelled send nothing.
+    default: ${{ job.status }}
   version:
     description: The version you shipped, such as v1.4.0.
   title:

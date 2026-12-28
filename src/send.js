@@ -5,6 +5,8 @@ const REQUEST_MS = 10_000;
 const NORMAL_MS = 30_000;
 // Only reached when the server asks us to wait (Retry-After).
 const CEILING_MS = 90_000;
+// A wait the server asks for must leave at least this long for the attempt after it.
+const MIN_ATTEMPT_MS = 5_000;
 const MAX_BACKOFF_MS = 8_000;
 
 export class RequestFailure extends Error {
@@ -45,41 +47,54 @@ function parseJson(text) {
 }
 
 // `token` is a string, or a function that gets a new one for each attempt.
-export async function send({ url, token, body, key, fetch, sleep, now }) {
+// `now` measures time passing; `date` is the wall clock, for a Retry-After given as a date.
+export async function send({ url, token, body, key, fetch, sleep, now, date }) {
   const started = now();
   let limit = NORMAL_MS;
+  let extended = false;
   let backoff = 1000;
+  // Set once a request may have reached DomainDash without us hearing how it went.
+  let unsure = false;
   const timeLeft = () => Math.min(REQUEST_MS, limit - (now() - started));
 
   for (;;) {
-    const { retry, wait, result } = await attempt({ url, token, body, key, fetch, now, timeLeft });
+    const outcome = await attempt({ url, token, body, key, fetch, date, timeLeft, unsure });
+    const { retry, asked, result } = outcome;
     if (!retry) return result;
+    unsure ||= outcome.unconfirmed;
 
     const elapsed = now() - started;
-    if (wait !== null) {
-      if (elapsed + wait >= CEILING_MS) {
-        const message = `${result.message} It asked us to wait ${duration(wait)}, which is too long to hold up this job.`;
+    const wait = Math.max(asked ?? 0, backoff);
+    const end = elapsed + wait;
+    if (asked === null) {
+      if (end >= limit) return result;
+    } else {
+      // Make room for one more attempt (GitHub's token, then us), but only once.
+      const needed = end + 2 * REQUEST_MS;
+      if (needed > limit && !extended) {
+        limit = Math.max(limit, Math.min(CEILING_MS, needed));
+        extended = true;
+      }
+      if (end > limit - MIN_ATTEMPT_MS) {
+        const tooLong = asked > backoff && elapsed + asked > CEILING_MS - MIN_ATTEMPT_MS;
+        if (!tooLong) return result;
+        const message = `${result.message} It asked us to wait ${duration(asked)}, which is too long to hold up this job.`;
         return { ...result, message };
       }
-      // A long wait earns one more attempt: up to 10 seconds each for GitHub and for us.
-      if (elapsed + wait >= limit) limit = Math.min(CEILING_MS, elapsed + wait + 2 * REQUEST_MS);
-      await sleep(wait);
-    } else {
-      if (elapsed + backoff >= limit) return result;
-      await sleep(backoff);
-      backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     }
+    await sleep(wait);
+    backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     if (timeLeft() <= 0) return result;
   }
 }
 
-async function attempt({ url, token, body, key, fetch, now, timeLeft }) {
+async function attempt({ url, token, body, key, fetch, date, timeLeft, unsure }) {
   let bearer;
   try {
     bearer = typeof token === 'function' ? await token(timeLeft()) : token;
   } catch (error) {
     if (!(error instanceof RequestFailure)) throw error;
-    return { retry: error.retry, wait: null, result: failure(error.status, error.message) };
+    return { retry: error.retry, asked: null, result: failure(error.status, error.message) };
   }
 
   const init = {
@@ -98,21 +113,22 @@ async function attempt({ url, token, body, key, fetch, now, timeLeft }) {
     response = await request(fetch, url, init, timeLeft());
   } catch (error) {
     if (!(error instanceof RequestFailure)) throw error;
-    return { retry: true, wait: null, result: failure(0, unconfirmed(error.message)) };
+    return { retry: true, asked: null, unconfirmed: true, result: failure(0, unconfirmed(error.message)) };
   }
 
   const { status, headers, json } = response;
   const id = json?.data?.id;
   if ((status === 200 || status === 201) && typeof id === 'string' && /^[\w-]{1,100}$/.test(id)) {
     const unknown = json.data.unknown_sites;
-    const unknownSites = Array.isArray(unknown) ? unknown : [];
+    const unknownSites = Array.isArray(unknown) ? unknown.filter((site) => typeof site === 'string') : [];
     return { retry: false, result: { ok: true, status, id, unknownSites, message: '' } };
   }
 
   return {
     retry: retryable(status),
-    wait: retryable(status) ? retryAfter(headers.get('retry-after'), now()) : null,
-    result: failure(status, refusal(status, json)),
+    asked: retryable(status) ? retryAfter(headers.get('retry-after'), date()) : null,
+    unconfirmed: status >= 500,
+    result: failure(status, refusal(status, json, unsure)),
   };
 }
 
@@ -120,15 +136,18 @@ const failure = (status, message) => ({ ok: false, status, id: '', unknownSites:
 
 const unconfirmed = (reason) => `We couldn't confirm that DomainDash logged the change (${reason}).`;
 
-function refusal(status, json) {
+// `unsure` means an earlier attempt may have logged it, so don't say it wasn't.
+function refusal(status, json, unsure) {
   if (status >= 300 && status < 400) {
-    return `DomainDash answered with a redirect (${status}), which isn't followed, so the change wasn't logged. Check the \`api-url\` input.`;
+    const redirect = `DomainDash answered with a redirect (${status}), which isn't followed`;
+    const start = unsure ? `${unconfirmed(status)} ${redirect}.` : `${redirect}, so the change wasn't logged.`;
+    return `${start} Check the \`api-url\` input.`;
   }
   if (status >= 200 && status < 300) {
     return `${unconfirmed(`unexpected answer, ${status}`)} Check the \`api-url\` input.`;
   }
 
-  const start = status >= 500 ? unconfirmed(status) : `DomainDash didn't log the change (${status}).`;
+  const start = status >= 500 || unsure ? unconfirmed(status) : `DomainDash didn't log the change (${status}).`;
   const errors = Object.entries(json?.errors ?? {}).map(([field, messages]) => `${field}: ${[messages].flat().join(' ')}`);
   const details = [
     typeof json?.message === 'string' ? clean(json.message, 300) : '',

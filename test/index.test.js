@@ -57,6 +57,7 @@ test('logs with a GitHub token, sets the output and exits by itself', async () =
   const env = {
     INPUT_TEAM: 'team_abc',
     INPUT_SITES: 'example.com',
+    INPUT_STATUS: 'success',
     'INPUT_API-URL': `${base}/`,
     ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/oidc?v=1`,
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
@@ -75,7 +76,7 @@ test('logs with a GitHub token, sets the output and exits by itself', async () =
 
 test('does not follow a redirect with the token', async () => {
   requests.length = 0;
-  const { code, out } = await action({ INPUT_TOKEN: 'ddt_child', INPUT_SITES: 'example.com', 'INPUT_API-URL': `${base}/moved` });
+  const { code, out } = await action({ INPUT_TOKEN: 'ddt_child', INPUT_SITES: 'example.com', INPUT_STATUS: 'success', 'INPUT_API-URL': `${base}/moved` });
   assert.equal(code, 0);
   assert.match(out, /::warning::.*redirect/);
   assert.deepEqual(requests.map((r) => r.url), ['/moved/v1/events']);

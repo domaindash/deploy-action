@@ -12,6 +12,7 @@ function deliver(fetch, { time = clock(), token = 'tok', ...rest } = {}) {
     fetch,
     sleep: time.sleep,
     now: time.now,
+    date: time.now,
     ...rest,
   });
 }
@@ -129,7 +130,64 @@ test('stops at once when the wait asked for would not fit', async () => {
   }
 });
 
-test('never goes past 90 seconds, however often the server asks', async () => {
+// Every request, GitHub's and ours, takes half a second here.
+async function timed(t, retryAfter) {
+  const time = clock();
+  const given = { token: [], post: [] };
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const token = async (ms) => {
+    given.token.push(ms);
+    time.advance(500);
+    return 'tok';
+  };
+  let calls = 0;
+  const fetch = fakeFetch(() => {
+    time.advance(500);
+    return ++calls === 1 ? limited(retryAfter, 503) : created();
+  });
+  const result = await deliver(fetch, { time, token });
+  given.post = timers.mock.calls.map((call) => call.arguments[1]);
+  return { result, given, time };
+}
+
+for (const seconds of [20, 28, 29, 30, 60]) {
+  test(`after a wait of ${seconds} seconds, each request still gets its 10 seconds`, async (t) => {
+    const { result, given, time } = await timed(t, String(seconds));
+    assert.equal(result.ok, true);
+    assert.deepEqual(time.sleeps, [seconds * 1000]);
+    assert.deepEqual(given, { token: [10_000, 10_000], post: [10_000, 10_000] });
+  });
+}
+
+test('a wait ending 5 seconds before the ceiling leaves those 5 seconds', async (t) => {
+  const { result, given } = await timed(t, '84');
+  assert.equal(result.ok, true);
+  assert.deepEqual(given, { token: [10_000, 5000], post: [10_000, 4500] });
+});
+
+for (const seconds of [85, 86, 89]) {
+  test(`refuses a wait of ${seconds} seconds, which would leave under 5`, async (t) => {
+    const { result, given, time } = await timed(t, String(seconds));
+    assert.equal(result.ok, false);
+    assert.deepEqual(time.sleeps, []);
+    assert.deepEqual(given, { token: [10_000], post: [10_000] });
+    assert.match(result.message, new RegExp(`wait ${seconds} seconds, which is too long`));
+  });
+}
+
+test('a server that keeps asking for 1 second gets the backoff instead, and only a few tries', async () => {
+  const time = clock();
+  const fetch = fakeFetch(limited('1'));
+  const result = await deliver(fetch, { time });
+  assert.equal(result.ok, false);
+  assert.deepEqual(time.sleeps.slice(0, 4), [1000, 2000, 4000, 8000]);
+  assert.ok(fetch.calls.length <= 7, String(fetch.calls.length));
+  assert.ok(time.elapsed() <= 40_000, String(time.elapsed()));
+  assert.match(result.message, /Too many requests\./);
+  assert.doesNotMatch(result.message, /too long|1 seconds/);
+});
+
+test('only one asked-for wait can extend the time limit', async () => {
   const time = clock();
   const fetch = fakeFetch(() => {
     time.advance(2000);
@@ -137,8 +195,33 @@ test('never goes past 90 seconds, however often the server asks', async () => {
   });
   const result = await deliver(fetch, { time });
   assert.equal(result.ok, false);
-  assert.equal(fetch.calls.length, 3);
-  assert.ok(time.elapsed() <= 90_000);
+  assert.equal(fetch.calls.length, 2);
+  assert.deepEqual(time.sleeps, [40_000]);
+  assert.doesNotMatch(result.message, /too long/);
+});
+
+for (const [name, first] of [['a lost connection', networkError()], ['a 5xx', response(502)]]) {
+  for (const status of [401, 403, 422, 429, 302]) {
+    test(`after ${name}, a ${status} does not claim the change was not logged`, async () => {
+      const last = response(status, { message: 'Server says no.' }, status === 429 ? { 'Retry-After': '900' } : {});
+      const { message } = await deliver(fakeFetch(first, last));
+      assert.match(message, /couldn't confirm/);
+      assert.doesNotMatch(message, /didn't log|wasn't logged/);
+      if (status !== 302) assert.match(message, /Server says no\./);
+    });
+  }
+}
+
+test('a refusal with nothing unconfirmed before it says the change was not logged', async () => {
+  const { message } = await deliver(fakeFetch(limited('1'), response(401, { message: 'Revoked.' })));
+  assert.match(message, /didn't log the change \(401\)\. Revoked\./);
+});
+
+test('an HTTP date is read against the wall clock, not the timer', async () => {
+  const time = clock(0);
+  const date = () => Date.parse('2026-12-28T12:00:00Z');
+  await deliver(fakeFetch(limited('Mon, 28 Dec 2026 12:00:45 GMT'), created()), { time, date });
+  assert.deepEqual(time.sleeps, [45_000]);
 });
 
 test('after a long wait, plain errors do not stretch the run to 90 seconds', async () => {

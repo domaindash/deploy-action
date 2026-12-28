@@ -7,7 +7,7 @@ export const input = (env, name) => (env[`INPUT_${name.toUpperCase()}`] ?? '').t
 
 export const failOnErrorFrom = (env) => input(env, 'fail-on-error').toLowerCase() === 'true';
 
-const STATUSES = { '': 'succeeded', success: 'succeeded', succeeded: 'succeeded', failure: 'failed', failed: 'failed' };
+const STATUSES = { success: 'succeeded', succeeded: 'succeeded', failure: 'failed', failed: 'failed' };
 const SKIPPED = ['skipped', 'cancelled'];
 const OPTIONAL = ['version', 'title', 'label', 'commit', 'environment', 'url'];
 
@@ -25,6 +25,12 @@ export function parseInputs(env) {
   const body = { type, sites: parseSites(input(env, 'sites')) };
 
   if (type === 'deployment') {
+    // action.yml fills in the job's status, so blank means an expression that found nothing.
+    if (!given) {
+      throw new InputError(
+        "The `status` input is blank, so nothing was sent. Check the step id in the `status` input, or remove the input to use the job's own status.",
+      );
+    }
     if (!Object.hasOwn(STATUSES, given)) {
       throw new InputError(`The \`status\` input can't be "${given.slice(0, 50)}". Use success, failure, skipped or cancelled.`);
     }

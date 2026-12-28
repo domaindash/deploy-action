@@ -1,19 +1,31 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { InputError, parseInputs } from '../src/inputs.js';
 
 const oidc = { ACTIONS_ID_TOKEN_REQUEST_URL: 'https://gh.example/token?v=1', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token' };
-const env = (extra = {}) => ({ INPUT_TEAM: 'team_abc', INPUT_SITES: 'example.com', ...oidc, ...extra });
+const env = (extra = {}) => ({ INPUT_TEAM: 'team_abc', INPUT_SITES: 'example.com', INPUT_STATUS: 'success', ...oidc, ...extra });
 const refusal = (extra, pattern) =>
   assert.throws(() => parseInputs(env(extra)), (error) => error instanceof InputError && pattern.test(error.message));
 
 test('step outcomes map to a status', () => {
-  for (const given of ['success', 'succeeded', '', undefined]) {
+  for (const given of ['success', 'succeeded']) {
     assert.equal(parseInputs(env({ INPUT_STATUS: given })).body.status, 'succeeded', String(given));
   }
   for (const given of ['failure', 'failed']) {
     assert.equal(parseInputs(env({ INPUT_STATUS: given })).body.status, 'failed');
   }
+});
+
+test('a blank status for a deployment is refused, because it means a mistyped step id', () => {
+  for (const given of ['', '  ', undefined]) {
+    refusal({ INPUT_STATUS: given }, /step id in the `status` input, or remove the input to use the job's own status/);
+  }
+});
+
+test('a status that is left out comes from the job', () => {
+  const action = readFileSync(new URL('../action.yml', import.meta.url), 'utf8');
+  assert.match(action, /^  status:\n    description: .*job's status.*\n    default: \$\{\{ job\.status \}\}$/m);
 });
 
 test('skipped and cancelled deployments are skipped, even with other inputs missing', () => {
@@ -30,7 +42,7 @@ test('any other status is refused by name', () => {
 
 test('status is ignored for a release or another change', () => {
   for (const type of ['release', 'other']) {
-    for (const status of ['success', 'skipped', 'cancelled', 'nonsense']) {
+    for (const status of ['success', 'skipped', 'cancelled', 'nonsense', '']) {
       const { body, skip } = parseInputs(env({ INPUT_TYPE: type, INPUT_TITLE: 'Updated a plugin', INPUT_STATUS: status }));
       assert.equal(skip, null);
       assert.ok(!('status' in body));
@@ -84,7 +96,7 @@ test('missing inputs are named', () => {
 test('without a token or id-token permission the message says what to add', () => {
   const message =
     "Add `id-token: write` to this job's permissions, or set the `token` input. Runs from forked pull requests can't get a token.";
-  assert.throws(() => parseInputs({ INPUT_TEAM: 'team_abc', INPUT_SITES: 'example.com' }), { message });
+  assert.throws(() => parseInputs({ INPUT_TEAM: 'team_abc', INPUT_SITES: 'example.com', INPUT_STATUS: 'success' }), { message });
 });
 
 test('OIDC names the team in the audience', () => {
@@ -101,7 +113,7 @@ test('OIDC names the team in the audience', () => {
 const github = { GITHUB_REPOSITORY: 'acme/site', GITHUB_SHA: 'f00ba41', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '42' };
 
 test('a token wins over OIDC, needs no team, and says which repo, commit and run it was', () => {
-  const { credential, body } = parseInputs({ INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com', ...oidc, ...github });
+  const { credential, body } = parseInputs({ INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com', INPUT_STATUS: 'success', ...oidc, ...github });
   assert.deepEqual(credential, { type: 'token', token: 'ddt_secret' });
   assert.equal(body.repository, 'acme/site');
   assert.equal(body.commit, 'f00ba41');
@@ -109,18 +121,18 @@ test('a token wins over OIDC, needs no team, and says which repo, commit and run
 });
 
 test('with a token, values you set win and an http run link is left out', () => {
-  const base = { INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com', ...github };
+  const base = { INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com', INPUT_STATUS: 'success', ...github };
   const own = parseInputs({ ...base, INPUT_COMMIT: 'abc1234', INPUT_URL: 'https://example.com/x' }).body;
   assert.equal(own.commit, 'abc1234');
   assert.equal(own.url, 'https://example.com/x');
   assert.ok(!('url' in parseInputs({ ...base, GITHUB_SERVER_URL: 'http://github.local' }).body));
-  const bare = parseInputs({ INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com' }).body;
+  const bare = parseInputs({ INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com', INPUT_STATUS: 'success' }).body;
   assert.ok(!('url' in bare) && !('commit' in bare) && !('repository' in bare));
 });
 
 test('a token with spaces or line breaks is refused without repeating it', () => {
   assert.throws(
-    () => parseInputs({ INPUT_TOKEN: 'ddt_one\nddt_two', INPUT_SITES: 'example.com' }),
+    () => parseInputs({ INPUT_TOKEN: 'ddt_one\nddt_two', INPUT_SITES: 'example.com', INPUT_STATUS: 'success' }),
     (error) => /`token`/.test(error.message) && !error.message.includes('ddt_'),
   );
 });

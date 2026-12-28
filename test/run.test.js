@@ -11,10 +11,11 @@ mkdirSync(root, { recursive: true });
 const scratch = mkdtempSync(join(root, 'run-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-const tokenEnv = { INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com' };
+const tokenEnv = { INPUT_TOKEN: 'ddt_secret', INPUT_SITES: 'example.com', INPUT_STATUS: 'success' };
 const oidcEnv = {
   INPUT_TEAM: 'team_abc',
   INPUT_SITES: 'example.com',
+  INPUT_STATUS: 'success',
   ACTIONS_ID_TOKEN_REQUEST_URL: 'https://gh.example/token?api-version=2',
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
 };
@@ -88,7 +89,8 @@ test('a skipped deployment sends nothing and passes', async () => {
 const failures = {
   'a missing input': [{ INPUT_TOKEN: 'ddt_secret' }, undefined],
   'an unknown status': [{ ...tokenEnv, INPUT_STATUS: 'maybe' }, undefined],
-  'no id-token permission': [{ INPUT_TEAM: 't', INPUT_SITES: 'example.com' }, undefined],
+  'no id-token permission': [{ INPUT_TEAM: 't', INPUT_SITES: 'example.com', INPUT_STATUS: 'success' }, undefined],
+  'a blank status': [{ ...tokenEnv, INPUT_STATUS: '' }, undefined],
   'a bad api-url': [{ ...tokenEnv, 'INPUT_API-URL': 'http://example.test' }, undefined],
   'a refused token': [tokenEnv, fakeFetch(response(401, { message: 'That token was revoked.' }))],
   'an unreachable server': [tokenEnv, fakeFetch(networkError())],
@@ -129,4 +131,39 @@ test('each run makes its own idempotency key', async () => {
   const keys = [first, second].map((r) => r.fetch.calls[0].init.headers['Idempotency-Key']);
   assert.match(keys[0], /^[0-9a-f-]{36}$/);
   assert.notEqual(keys[0], keys[1]);
+});
+
+test('once the change is logged, odd site entries cannot undo that', async () => {
+  const GITHUB_OUTPUT = join(scratch, 'logged');
+  const odd = fakeFetch(created({ unknown_sites: [{ toString: 1 }, 5, null, 'a.example'] }));
+  const { code, out } = await go({ ...tokenEnv, GITHUB_OUTPUT, 'INPUT_FAIL-ON-ERROR': 'true' }, odd);
+  assert.equal(code, 0);
+  assert.equal(readFileSync(GITHUB_OUTPUT, 'utf8'), 'event-id=chg_abc123\n');
+  assert.match(out, /::warning::.*: a\.example$/m);
+  assert.doesNotMatch(out, /may not have been logged/);
+});
+
+test('a fault after logging says the change was logged, and the output is already set', async () => {
+  const GITHUB_OUTPUT = join(scratch, 'late-fault');
+  let out = '';
+  const write = (text) => {
+    if (text.startsWith('Logged')) throw new Error('broken pipe');
+    out += text;
+  };
+  const code = await run({ env: { ...tokenEnv, GITHUB_OUTPUT }, fetch: fakeFetch(created()), write });
+  assert.equal(code, 0);
+  assert.equal(readFileSync(GITHUB_OUTPUT, 'utf8'), 'event-id=chg_abc123\n');
+  assert.match(out, /::warning::The change was logged, but/);
+  assert.doesNotMatch(out, /may not have been logged/);
+});
+
+test('time limits ignore changes to the wall clock', async (t) => {
+  const time = clock(0);
+  t.mock.method(performance, 'now', time.now);
+  let wall = 0;
+  t.mock.method(Date, 'now', () => (wall += 3_600_000));
+  const fetch = fakeFetch(response(500));
+  const code = await run({ env: tokenEnv, fetch, sleep: time.sleep, write: () => {} });
+  assert.equal(code, 0);
+  assert.deepEqual(time.sleeps, [1000, 2000, 4000, 8000, 8000]);
 });
