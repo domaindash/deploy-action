@@ -1,0 +1,48 @@
+name: DomainDash deploy tracking
+description: Tell DomainDash about a deployment, release or other change, so you can see what changed before a site broke.
+author: DomainDash
+branding:
+  icon: feather
+  color: purple
+
+inputs:
+  sites:
+    description: Domains of the sites that changed, separated by commas or new lines.
+    required: true
+  team:
+    description: Your DomainDash team id, such as team_abc123. Needed unless you set token.
+  type:
+    description: "What happened: deployment, release or other."
+    default: deployment
+  status:
+    description: How a deployment ended. Pass a step outcome. Skipped and cancelled send nothing.
+  version:
+    description: The version you shipped, such as v1.4.0.
+  title:
+    description: A short description of the change. Needed when type is other.
+  label:
+    description: Your own category, such as Plugin update.
+  commit:
+    description: The commit you shipped, if it isn't the one the workflow ran on.
+  environment:
+    description: Where the change was made. DomainDash uses production if you leave this out.
+  url:
+    description: An https link to the run or the release notes.
+  started-at:
+    description: When the change began, such as 2026-12-27T14:00:00Z.
+  token:
+    description: A DomainDash deploy token, used in place of GitHub's own token.
+  fail-on-error:
+    description: Set to true to fail the step when the change can't be logged.
+    default: "false"
+  api-url:
+    description: The DomainDash API address. Most people never change this.
+    default: https://api.domaindash.io
+
+outputs:
+  event-id:
+    description: The id of the logged change, such as chg_abc123.
+
+runs:
+  using: node24
+  main: src/index.js

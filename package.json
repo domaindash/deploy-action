@@ -1,0 +1,14 @@
+{
+  "name": "deploy-action",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Tell DomainDash about deployments, releases and other changes.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
