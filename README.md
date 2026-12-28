@@ -1,6 +1,6 @@
 # DomainDash deploy tracking
 
-Tell [DomainDash](https://domaindash.io) when you ship something. If a site then breaks, the incident shows what changed just before the first failed check.
+Tell [DomainDash](https://domaindash.io) when you ship something. If a site then goes down, slows down or shows the wrong content, the incident shows what changed just before the first failed check.
 
 ```yaml
 - uses: domaindash/deploy-action@v1
@@ -181,7 +181,7 @@ A team can log 60 changes a minute and 1,000 a day.
 
 ### Log a plugin update
 
-Use `type: other` for changes that aren't a deployment or a release. It needs a `title`. A `label` groups changes of the same kind.
+Use `type: other` for changes that aren't a deployment or a release. It needs a `title`. A `label` groups changes of the same kind. The job needs `id-token: write`, as in the setup above.
 
 ```yaml
 - run: ./update-plugins.sh
@@ -291,7 +291,10 @@ deploy:
         -d "{\"type\":\"deployment\",\"status\":\"$status\",\"sites\":[\"example.com\"],\"commit\":\"$CI_COMMIT_SHA\",\"url\":\"$CI_JOB_URL\"}"
 ```
 
-The status is the whole job's, so keep tests in a job of their own. The `Idempotency-Key` stops a retry from logging the same change twice.
+- The status is the whole job's, so keep tests in a job of their own.
+- The `Idempotency-Key` stops curl's own retries from logging the change twice. If you run the job again, it logs a new change.
+- If DomainDash refuses the change, you'll see a `message` in the job log. The job doesn't fail.
+- `url` must be an `https` address. Leave it out if you open your GitLab over `http`.
 
 ### Any other tool
 
@@ -304,14 +307,14 @@ curl https://api.domaindash.io/v1/events \
   -d '{"type":"deployment","status":"succeeded","sites":["example.com"],"version":"v1.4.0"}'
 ```
 
-The fields have the same names as the inputs above, with three differences: `sites` is a list, `started-at` becomes `started_at`, and `status` is `succeeded` or `failed`.
+`type` and `sites` are required, and `sites` is a list. You can also send `status` (`succeeded` or `failed`, for deployments only), `version`, `title`, `label`, `commit`, `environment`, `url` and `started_at`. The limits are the same as for the [inputs](#inputs) above. If you leave out `status` or `environment`, DomainDash uses `succeeded` and `production`. It can't work out the commit or a link by itself, so send them if you have them.
 
 ## What the action sends
 
 **Don't put secrets or personal details in it: everyone in the team, and any assistant a member connects, can read it.**
 
-- **With GitHub's token**, the action sends the inputs you set, plus the type and status. DomainDash reads the repo, commit and link to the run from the token. The token also names the person who started the run. DomainDash doesn't use or store that.
-- **With a deploy token**, the action sends the same inputs and adds the repo's name. It also adds the commit and a link to the run, unless you set `commit` or `url`.
+- **With GitHub's token**, the action sends the details you set, such as the version and title. It adds the type, and the status if it's a deployment. DomainDash reads the repo, commit and link to the run from the token. The token also names the person who started the run. DomainDash doesn't use or store that.
+- **With a deploy token**, the action sends the same details and adds the repo's name. It also adds the commit and a link to the run, unless you set `commit` or `url`.
 
 Each request carries a random key, so a retry can't log the same change twice. DomainDash deletes a change after 13 months. Read our [privacy policy](https://domaindash.io/privacy) for how we handle your data.
 
@@ -331,12 +334,16 @@ If you'd rather know at once that a change is missing, set `fail-on-error: true`
 | Runs from forked pull requests can't get a token. | This is part of the warning above. GitHub withholds `id-token: write` and your secrets from these runs. Log changes from a run on your own branch or tag. |
 | This repo isn't approved for this team. | Approve the repo in **Settings → Developers → Changes**, and check that `team` matches the id in the snippet there. |
 | This repo's approval is limited to another branch. | Tags and releases don't count as a branch. Remove the repo and approve it again with the branch left empty. |
+| This repo's approval is limited to another GitHub environment. | Set `environment:` on the job that runs the DomainDash step to the GitHub environment in the approval. That's the job's own setting; the action's `environment` input doesn't count. Or remove the repo and approve it again with the environment left empty. |
 | This is not the repo that was approved. | The repo has moved to another owner, or a new repo has taken the old name. Remove it in DomainDash and approve it again. |
 | These aren't sites on your DomainDash team | Check the spelling, or add the sites in DomainDash. The action logged the change for the others you listed. |
 | None of these are sites on this team, so the change wasn't logged. | Check the domains in `sites`, and that `team` is the team that has them. |
 | The `status` input is blank, so nothing was sent. | Give your deploy step an `id`, and use the same one in `status`. |
+| The token's audience must be … followed by your team id. | Copy `team` again from the snippet in DomainDash. If you set `api-url`, remove it. |
+| This deploy token isn't valid. It may have been revoked. | Create a new deploy token in DomainDash and update your secret. |
+| This isn't a valid GitHub Actions token. | If you set `token`, check that the secret holds a whole deploy token, starting with `ddt_`. |
 | Only tokens from GitHub Actions on github.com are accepted. | [Use a deploy token](#use-a-deploy-token). |
-| Deploy tracking isn't available for this team. | Move the team to a [Pro or Business plan](https://domaindash.io/pricing). |
+| Deploy tracking isn't available for this team. | Check that the team is on a trial, [Pro or Business](https://domaindash.io/pricing) plan. If it is, look for an unpaid or ended subscription in the team's billing settings. |
 
 **Self-hosted runners behind a proxy.** Node ignores `HTTPS_PROXY` unless you tell it otherwise, so the action can't connect. Set `NODE_USE_ENV_PROXY` on the step:
 
