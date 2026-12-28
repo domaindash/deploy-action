@@ -13,7 +13,7 @@ Tell [DomainDash](https://domaindash.io) when you ship something. If a site then
 
 You don't need to store a secret. The action uses the short-lived token GitHub gives each job, and works for deployments, releases and other changes such as a plugin update.
 
-[Website](https://domaindash.io) · [Docs](https://docs.domaindash.io) · [Pricing](https://domaindash.io/pricing) · [Contact](https://domaindash.io/contact)
+[Website](https://domaindash.io) · [Guide](https://docs.domaindash.io/guide/integrations/deploy-tracking) · [Pricing](https://domaindash.io/pricing) · [Contact](https://domaindash.io/contact)
 
 ![An open incident in DomainDash: api.lumenstack.io has been down for 3 hours and 59 minutes. Under "What changed around then" it says v1.18.0 was deployed 4 minutes before the first failed check, with the repo and commit.](.github/assets/incident.png)
 
@@ -57,7 +57,7 @@ jobs:
         with:
           team: team_abc123
           sites: example.com
-          version: ${{ github.ref_name }}
+          version: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           status: ${{ steps.deploy.outcome }}
 ```
 
@@ -66,7 +66,7 @@ After your next deploy, the change appears on the same settings page.
 - **Update self-hosted runners.** They need version 2.327.1 or later. An older one rejects the action while it sets up the job, so your deploy never runs, and `fail-on-error: false` can't help. GitHub's own runners are fine.
 - **Check your permissions.** `id-token: write` lets the job ask GitHub for a token that says which repo it's running in. Once you add `permissions:` to a job, it loses the defaults it had, so list everything the job needs. Most jobs need at least `contents: read`.
 - **Keep `if: always()` and `status`.** `if: always()` logs failed deployments too. Without `status`, the action uses the job's status, so a failed test in the same job would be logged as a failed deployment. If the deploy step never ran, the action sends nothing.
-- **Remove `version` if you deploy from a branch.** `github.ref_name` is the tag when a tag starts the workflow. Otherwise it's the branch name, such as `main`.
+- **Keep the whole `version` line.** It sends the tag when a tag starts the workflow, and nothing when a branch does. `github.ref_name` alone would send the branch name, such as `main`.
 
 ## Inputs
 
@@ -305,12 +305,16 @@ Anything that can send a web request can log a change with a deploy token:
 
 ```sh
 curl https://api.domaindash.io/v1/events \
+  --max-time 10 \
   -H "Authorization: Bearer $DOMAINDASH_DEPLOY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"type":"deployment","status":"succeeded","sites":["example.com"],"version":"v1.4.0"}'
+  -d '{"type":"deployment","status":"succeeded","sites":["example.com"],"version":"v1.4.0"}' \
+  || true
 ```
 
-`type` and `sites` are required, and `sites` is a list. You can also send `status` (`succeeded` or `failed`, for deployments only), `version`, `title`, `label`, `commit`, `environment`, `url` and `started_at`. The limits are the same as for the [inputs](#inputs) above. If you leave out `status` or `environment`, DomainDash uses `succeeded` and `production`. It can't work out the commit or a link by itself, so send them if you have them.
+`--max-time 10` and `|| true` stop the command holding up or failing your deploy if it can't reach DomainDash.
+
+`type` and `sites` are required, and `sites` is a list. You can also send `status` (`succeeded` or `failed`, for deployments only), `version`, `title`, `label`, `commit`, `environment`, `url` and `started_at`. The limits are the same as for the [inputs](#inputs) above, and the [guide](https://docs.domaindash.io/guide/integrations/deploy-tracking#send-a-request-yourself) lists every response. If you leave out `status` or `environment`, DomainDash uses `succeeded` and `production`. It can't work out the commit or a link by itself, so send them if you have them.
 
 ## What the action sends
 
