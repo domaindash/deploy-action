@@ -63,6 +63,7 @@ jobs:
 
 After your next deploy, the change appears on the same settings page.
 
+- **Update self-hosted runners.** They need version 2.327.1 or later. An older one rejects the action while it sets up the job, so your deploy never runs, and `fail-on-error: false` can't help. GitHub's own runners are fine.
 - **Check your permissions.** `id-token: write` lets the job ask GitHub for a token that says which repo it's running in. Once you add `permissions:` to a job, it loses the defaults it had, so list everything the job needs. Most jobs need at least `contents: read`.
 - **Keep `if: always()` and `status`.** `if: always()` logs failed deployments too. Without `status`, the action uses the job's status, so a failed test in the same job would be logged as a failed deployment. If the deploy step never ran, the action sends nothing.
 - **Remove `version` if you deploy from a branch.** `github.ref_name` is the tag when a tag starts the workflow. Otherwise it's the branch name, such as `main`.
@@ -256,6 +257,8 @@ GitHub's token names the calling repo, so approve each repo that calls the workf
 
 GitHub's own token works for repos on github.com. You need a deploy token on GitHub Enterprise Server, on GHE.com, or if your organisation uses a custom issuer address for its tokens.
 
+On GitHub Enterprise Server, your server must also be allowed to use actions from github.com. If it isn't, send the change with the [curl command](#any-other-tool). Self-hosted runners there need version 2.327.1 or later too, or the job fails before your deploy runs.
+
 Create one in **Settings → Developers → Changes**. DomainDash shows it once, so copy it into a GitHub Actions secret before you leave the page. The job no longer needs `id-token: write`, and you can leave out `team`.
 
 ```yaml
@@ -320,7 +323,9 @@ Each request carries a random key, so a retry can't log the same change twice. D
 
 ## If DomainDash is down
 
-Your job still passes. The action retries for up to 30 seconds, or up to 90 if DomainDash asks it to wait. After that it adds a warning to the run.
+Once the action has started, your job still passes unless you set `fail-on-error: true`. An [older self-hosted runner](#set-it-up-in-two-minutes) can't start it.
+
+The action retries for up to 30 seconds, or up to 90 if DomainDash asks it to wait. After that it adds a warning to the run.
 
 It retries when it can't connect, and when DomainDash is busy or has a fault. It doesn't retry a refusal, such as a repo you haven't approved.
 

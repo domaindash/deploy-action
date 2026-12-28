@@ -333,3 +333,41 @@ for (const retry of [true, false]) {
     assert.equal(message, "Couldn't get a token from GitHub (503).");
   });
 }
+
+test('a Retry-After no longer than the backoff cannot earn more time', async () => {
+  const time = clock();
+  const fetch = fakeFetch(() => {
+    time.advance(24_500);
+    return limited('1');
+  }, created());
+  const result = await deliver(fetch, { time });
+  assert.equal(result.ok, false);
+  assert.equal(fetch.calls.length, 1);
+  assert.deepEqual(time.sleeps, []);
+});
+
+test('the time limit covers the response body too', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let signal;
+  const stalled = (url, init) => {
+    signal = init.signal;
+    const text = () => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+    return { status: 201, headers: new Headers(), text };
+  };
+  const pending = deliver(fakeFetch(stalled, created()));
+  await new Promise(setImmediate);
+  t.mock.timers.tick(10_000);
+  assert.equal(signal.aborted, true);
+  assert.equal((await pending).ok, true);
+});
+
+// What Laravel sends: `message` is the first field error, then a count of the rest.
+test('a 422 does not say the first field error twice', async () => {
+  const title = 'A change of the type "other" needs a title.';
+  const site = 'Each site must be a domain, such as example.com.';
+  const one = await deliver(fakeFetch(response(422, { message: title, errors: { title: [title] } })));
+  assert.equal(one.message, `DomainDash didn't log the change (422). ${title}`);
+
+  const two = await deliver(fakeFetch(response(422, { message: `${title} (and 1 more error)`, errors: { title: [title], 'sites.0': [site] } })));
+  assert.equal(two.message, `DomainDash didn't log the change (422). ${title} (and 1 more error) sites.0: ${site}`);
+});

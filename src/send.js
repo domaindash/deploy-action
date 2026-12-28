@@ -147,9 +147,14 @@ function refusal(status, json, unsure) {
   }
 
   const start = status >= 500 || unsure ? unconfirmed(status) : `DomainDash didn't log the change (${status}).`;
-  const errors = Object.entries(json?.errors ?? {}).map(([field, messages]) => `${field}: ${[messages].flat().join(' ')}`);
+  const message = typeof json?.message === 'string' ? clean(json.message, Infinity) : '';
+  // Laravel's `message` repeats the first field error, so that one isn't shown twice.
+  const errors = Object.entries(json?.errors ?? {}).flatMap(([field, texts]) => {
+    const fresh = [texts].flat().filter((text) => !message.includes(clean(text, Infinity)));
+    return fresh.length > 0 ? [`${field}: ${fresh.join(' ')}`] : [];
+  });
   const details = [
-    typeof json?.message === 'string' ? clean(json.message, 300) : '',
+    clean(message, 300),
     clean(errors.slice(0, 10).map((error) => clean(error, 200)).join(' '), 800),
   ];
   return [start, ...details].filter(Boolean).join(' ');

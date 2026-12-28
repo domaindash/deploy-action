@@ -41,9 +41,11 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-function action(env) {
+// `preload` is code run in the child before the action, to stage a fault from outside.
+function action(env, preload) {
+  const args = preload ? ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, entry] : [entry];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [entry], { env: { NODE_EXTRA_CA_CERTS: cert, ...env }, timeout: 8000 });
+    const child = spawn(process.execPath, args, { env: { NODE_EXTRA_CA_CERTS: cert, ...env }, timeout: 8000 });
     let out = '';
     let errors = '';
     child.stdout.on('data', (data) => (out += data));
@@ -89,4 +91,25 @@ test('exit code is 0 for a bad input, and 1 with fail-on-error', async () => {
   const hard = await action({ 'INPUT_FAIL-ON-ERROR': 'true' });
   assert.equal(hard.code, 1);
   assert.match(hard.out, /^::error::/);
+});
+
+// Throws from a timer of its own, once the action has said it is ready to catch.
+const uncaught = `process.on('newListener', (name) => {
+  if (name === 'uncaughtException') setImmediate(() => { throw new Error('ddt_child'); });
+});`;
+
+test('an uncaught error warns and passes, or fails with fail-on-error', async () => {
+  // A skipped deployment exits 0 by itself, so a 1 can only come from the crash handler.
+  const soft = await action({ INPUT_STATUS: 'skipped' }, uncaught);
+  assert.equal(soft.code, 0, soft.errors);
+  assert.match(soft.out, /^::warning::Something went wrong in the DomainDash action\.$/m);
+  const hard = await action({ INPUT_STATUS: 'skipped', 'INPUT_FAIL-ON-ERROR': 'true' }, uncaught);
+  assert.equal(hard.code, 1);
+  assert.match(hard.out, /^::error::Something went wrong in the DomainDash action\.$/m);
+  for (const { out, errors } of [soft, hard]) assert.doesNotMatch(out + errors, /ddt_child/);
+});
+
+test('something left open does not keep the job waiting', async () => {
+  const { code } = await action({ 'INPUT_FAIL-ON-ERROR': 'true' }, 'setInterval(() => {}, 1000);');
+  assert.equal(code, 1);
 });

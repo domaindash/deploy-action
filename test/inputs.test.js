@@ -26,6 +26,7 @@ test('a blank status for a deployment is refused, because it means a mistyped st
 test('a status that is left out comes from the job', () => {
   const action = readFileSync(new URL('../action.yml', import.meta.url), 'utf8');
   assert.match(action, /^  status:\n    description: .*job's status.*\n    default: \$\{\{ job\.status \}\}$/m);
+  assert.match(action, /^  type:\n    description: .*\n    default: deployment$/m);
 });
 
 test('skipped and cancelled deployments are skipped, even with other inputs missing', () => {

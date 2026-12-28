@@ -167,3 +167,10 @@ test('time limits ignore changes to the wall clock', async (t) => {
   assert.equal(code, 0);
   assert.deepEqual(time.sleeps, [1000, 2000, 4000, 8000, 8000]);
 });
+
+test('masks a token with whitespace as a whole and part by part', async () => {
+  const { lines, fetch } = await go({ ...tokenEnv, INPUT_TOKEN: 'ddt_one\nddt_two' });
+  assert.deepEqual(lines.slice(0, 3), ['::add-mask::ddt_one%0Addt_two', '::add-mask::ddt_one', '::add-mask::ddt_two']);
+  assert.equal(lines.filter((line) => line.includes('ddt_')).length, 3);
+  assert.equal(fetch.calls.length, 0);
+});
